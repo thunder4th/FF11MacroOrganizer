@@ -367,3 +367,5 @@ last_folder.txt
 *.dat
 *.ttl
 dist/
+settings.json
+settings.json.tmp

@@ -2,6 +2,8 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace FF11MacroOrganizer.Core;
 
@@ -83,6 +85,11 @@ public sealed class AutoTranslateDictionary
     private readonly List<AutoTranslateEntry> _allEntries = [];
     private readonly List<string> _categories = [];
 
+    // アイテムID -> (DATファイルパス, レコード先頭オフセット)
+    private readonly Dictionary<ushort, (string FilePath, int Offset)> _itemLocations = new();
+    // アイテムID -> デコード済み 32x32 BitmapSource キャッシュ
+    private readonly Dictionary<ushort, BitmapSource?> _iconCache = new();
+
     public int Count => _entries.Count;
     public int StandardCount { get; private set; }
     public int ItemCount { get; private set; }
@@ -91,6 +98,236 @@ public sealed class AutoTranslateDictionary
     public IReadOnlyList<string> Categories => _categories;
 
     private byte ActiveLangByte => CurrentLanguage == DictionaryLanguage.English ? (byte)0x02 : (byte)0x01;
+
+    /// <summary>
+    /// アイテムIDから現在の辞書言語のアイテム名を取得する
+    /// </summary>
+    public string? GetItemName(ushort itemId)
+    {
+        if (itemId == 0) return null;
+
+        // 1. 現在の言語コードで引く (0x0701XXXX または 0x0702XXXX)
+        uint code = 0x07000000u | ((uint)ActiveLangByte << 16) | itemId;
+        if (TryResolve(code, out string text)) return text;
+
+        // 2. 他言語のフォールバック
+        uint jpCode = 0x07010000u | itemId;
+        if (TryResolve(jpCode, out text)) return text;
+
+        uint enCode = 0x07020000u | itemId;
+        if (TryResolve(enCode, out text)) return text;
+
+        return null;
+    }
+
+    /// <summary>
+    /// アイテムIDから 32x32 アイコン画像をオンデマンド読み込み・キャッシュして返す
+    /// </summary>
+    public BitmapSource? GetItemIcon(ushort itemId)
+    {
+        if (itemId == 0) return null;
+
+        if (_iconCache.TryGetValue(itemId, out var cached))
+        {
+            return cached;
+        }
+
+        if (!_itemLocations.TryGetValue(itemId, out var loc))
+        {
+            _iconCache[itemId] = null;
+            return null;
+        }
+
+        var icon = LoadIconFromFile(loc.FilePath, loc.Offset);
+        _iconCache[itemId] = icon;
+        return icon;
+    }
+
+    private static BitmapSource? LoadIconFromFile(string filePath, int offset)
+    {
+        try
+        {
+            if (!File.Exists(filePath)) return null;
+
+            byte[] raw = new byte[ItemRecordSize];
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (offset + ItemRecordSize > fs.Length) return null;
+                fs.Seek(offset, SeekOrigin.Begin);
+                fs.ReadExactly(raw);
+            }
+
+            byte[] dec = new byte[ItemRecordSize];
+            DecodeRor5(raw, dec);
+
+            return DecodeIcon(dec);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? DecodeIcon(ReadOnlySpan<byte> record)
+    {
+        // 1. 標準位置 (0x295: 0x280のヘッダ4B + フォーマット1B + テクスチャ名16B の直後) を優先チェック
+        int headerBase = IsValidIconHeader(record, 0x295) ? 0x295 : FindIconHeaderOffset(record);
+        if (headerBase < 0) return null;
+
+        int biHeight = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(headerBase + 8, 4));
+        ushort biBitCount = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(headerBase + 14, 2));
+        bool isBottomUp = biHeight > 0;
+
+        byte[] bgra = new byte[32 * 32 * 4];
+        bool hasVisiblePixel = false;
+
+        if (biBitCount == 8)
+        {
+            int paletteBase = headerBase + 40;
+            int pixelBase = paletteBase + 1024;
+            if (pixelBase + 1024 > record.Length) return null;
+
+            var paletteSlice = record.Slice(paletteBase, 1024);
+            var pixelSlice = record.Slice(pixelBase, 1024);
+
+            byte maxAlpha = 0;
+            for (int i = 0; i < 256; i++)
+            {
+                byte a = paletteSlice[i * 4 + 3];
+                if (a > maxAlpha) maxAlpha = a;
+            }
+
+            for (int y = 0; y < 32; y++)
+            {
+                int srcRow = (isBottomUp ? (31 - y) : y) * 32;
+                int dstRow = y * 32 * 4;
+
+                for (int x = 0; x < 32; x++)
+                {
+                    byte palIdx = pixelSlice[srcRow + x];
+                    int palOffset = palIdx * 4;
+
+                    byte b = paletteSlice[palOffset];
+                    byte g = paletteSlice[palOffset + 1];
+                    byte r = paletteSlice[palOffset + 2];
+                    byte rawA = paletteSlice[palOffset + 3];
+
+                    byte a = NormalizeAlpha(rawA, maxAlpha, isTransparentIndex: palIdx == 0);
+                    if (a > 0) hasVisiblePixel = true;
+
+                    int dstPixel = dstRow + x * 4;
+                    bgra[dstPixel] = b;
+                    bgra[dstPixel + 1] = g;
+                    bgra[dstPixel + 2] = r;
+                    bgra[dstPixel + 3] = a;
+                }
+            }
+        }
+        else if (biBitCount == 32)
+        {
+            int pixelBase = headerBase + 40;
+            if (pixelBase + 32 * 32 * 4 > record.Length) return null;
+
+            var pixelSlice = record.Slice(pixelBase, 32 * 32 * 4);
+
+            byte maxAlpha = 0;
+            for (int i = 0; i < 32 * 32; i++)
+            {
+                byte a = pixelSlice[i * 4 + 3];
+                if (a > maxAlpha) maxAlpha = a;
+            }
+
+            for (int y = 0; y < 32; y++)
+            {
+                int srcRow = (isBottomUp ? (31 - y) : y) * 32 * 4;
+                int dstRow = y * 32 * 4;
+
+                for (int x = 0; x < 32; x++)
+                {
+                    int srcPixel = srcRow + x * 4;
+                    int dstPixel = dstRow + x * 4;
+
+                    byte b = pixelSlice[srcPixel];
+                    byte g = pixelSlice[srcPixel + 1];
+                    byte r = pixelSlice[srcPixel + 2];
+                    byte rawA = pixelSlice[srcPixel + 3];
+
+                    byte a = NormalizeAlpha(rawA, maxAlpha, isTransparentIndex: false);
+                    if (a > 0) hasVisiblePixel = true;
+
+                    bgra[dstPixel] = b;
+                    bgra[dstPixel + 1] = g;
+                    bgra[dstPixel + 2] = r;
+                    bgra[dstPixel + 3] = a;
+                }
+            }
+        }
+        else
+        {
+            return null;
+        }
+
+        if (!hasVisiblePixel) return null;
+
+        var bitmap = BitmapSource.Create(
+            32, 32,
+            96, 96,
+            PixelFormats.Bgra32,
+            null,
+            bgra,
+            32 * 4);
+
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static bool IsValidIconHeader(ReadOnlySpan<byte> record, int pos)
+    {
+        if (pos < 0 || pos + 40 > record.Length) return false;
+
+        int biSize = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(pos, 4));
+        int biWidth = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(pos + 4, 4));
+        int biHeight = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(pos + 8, 4));
+        ushort biPlanes = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(pos + 12, 2));
+        ushort biBitCount = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(pos + 14, 2));
+
+        return biSize == 40 &&
+               biWidth == 32 &&
+               Math.Abs(biHeight) == 32 &&
+               biPlanes == 1 &&
+               (biBitCount == 8 || biBitCount == 32);
+    }
+
+    private static int FindIconHeaderOffset(ReadOnlySpan<byte> record)
+    {
+        // レコード内の BITMAPINFOHEADER 先頭 (biSize=40, biWidth=32) をフォールバック検索
+        ReadOnlySpan<byte> signature = [0x28, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00];
+        int searchStart = 0x200;
+        while (searchStart + 40 <= record.Length)
+        {
+            int rel = record[searchStart..].IndexOf(signature);
+            if (rel < 0) return -1;
+
+            int candidate = searchStart + rel;
+            if (IsValidIconHeader(record, candidate)) return candidate;
+
+            searchStart = candidate + 4;
+        }
+        return -1;
+    }
+
+    private static byte NormalizeAlpha(byte rawA, byte maxAlpha, bool isTransparentIndex)
+    {
+        if (maxAlpha == 0)
+        {
+            return isTransparentIndex ? (byte)0 : (byte)255;
+        }
+        if (maxAlpha <= 0x80)
+        {
+            return rawA >= 0x80 ? (byte)255 : (byte)(rawA * 2);
+        }
+        return rawA;
+    }
 
     private bool TryGetEntry(uint code, out AutoTranslateEntry entry)
     {
@@ -142,9 +379,6 @@ public sealed class AutoTranslateDictionary
             : $"【定型文:{code:X8}】";
     }
 
-    /// <summary>
-    /// 閲覧プレビュー用の表記（常にコードなしの現在言語表記）
-    /// </summary>
     public string FormatForDisplay(uint code)
     {
         return TryGetEntry(code, out var entry)
@@ -152,9 +386,6 @@ public sealed class AutoTranslateDictionary
             : FormatUnknown(code);
     }
 
-    /// <summary>
-    /// テキスト編集用の表記（同名衝突する単語だけ #コード を付けて安全に往復させる）
-    /// </summary>
     public string FormatForEditing(uint code)
     {
         if (!TryGetEntry(code, out var entry))
@@ -167,16 +398,12 @@ public sealed class AutoTranslateDictionary
             : $"【{entry.Text}】";
     }
 
-    /// <summary>
-    /// 【...】の中身から4バイト定型文コードを逆引きする
-    /// </summary>
     public bool TryResolveCodeFromToken(string tokenInner, out uint code, out bool isAmbiguous)
     {
         code = 0;
         isAmbiguous = false;
         if (string.IsNullOrEmpty(tokenInner)) return false;
 
-        // 1. 【定型文:XXXXXXXX】 / 【AT:XXXXXXXX】形式
         const string jpRawPrefix = "定型文:";
         if (tokenInner.StartsWith(jpRawPrefix, StringComparison.Ordinal) &&
             tokenInner.Length == jpRawPrefix.Length + 8 &&
@@ -193,7 +420,6 @@ public sealed class AutoTranslateDictionary
             return true;
         }
 
-        // 2. 【名称#XXXXXXXX】形式（衝突回避トークン）
         if (tokenInner.Length >= 10 &&
             tokenInner[^9] == '#' &&
             uint.TryParse(tokenInner.AsSpan(tokenInner.Length - 8), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
@@ -201,7 +427,6 @@ public sealed class AutoTranslateDictionary
             return true;
         }
 
-        // 3. 通常の【単語】形式を辞書から逆引き（完全一致を最優先）
         if (_textToCodes.TryGetValue(tokenInner, out var candidates))
         {
             if (candidates.Count == 1)
@@ -217,7 +442,6 @@ public sealed class AutoTranslateDictionary
             }
         }
 
-        // 4. 英語手入力向けの大文字・小文字無視フォールバック
         if (_textToCodesIgnoreCase.TryGetValue(tokenInner, out var ciCandidates))
         {
             if (ciCandidates.Count == 1)
@@ -236,9 +460,6 @@ public sealed class AutoTranslateDictionary
         return false;
     }
 
-    /// <summary>
-    /// 編集画面の定型文挿入ピッカー用検索（ひらがな・カタカナ・全角半角・大小文字の揺れを吸収）
-    /// </summary>
     public List<AutoTranslateEntry> Search(string query, string? categoryFilter = null, int maxResults = 200)
     {
         string normQuery = NormalizeForSearch(query);
@@ -287,9 +508,6 @@ public sealed class AutoTranslateDictionary
         return results;
     }
 
-    /// <summary>
-    /// 指定されたパス（USERフォルダやコピー先フォルダでも可）またはレジストリ検出先から FF11 ルートを探して辞書を読み込む
-    /// </summary>
     public bool TryLoadFromHintPath(string? hintPath, DictionaryLanguage? language = null)
     {
         var targetLanguage = language ?? CurrentLanguage;
@@ -311,9 +529,6 @@ public sealed class AutoTranslateDictionary
         return _entries.Count > 0;
     }
 
-    /// <summary>
-    /// 読み込み済みの FF11 ルートのまま辞書言語を切り替える（UI言語切替時用）
-    /// </summary>
     public bool SwitchLanguage(DictionaryLanguage language)
     {
         if (CurrentLanguage == language && _entries.Count > 0)
@@ -338,7 +553,6 @@ public sealed class AutoTranslateDictionary
 
     private void LoadFromFf11Root(string ff11Root, DictionaryLanguage language)
     {
-        // 英語版 DAT も H♂ Mannequin 等の記号に Shift_JIS を使用するため日英共通で shift_jis を使用
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var sjis = Encoding.GetEncoding("shift_jis");
 
@@ -349,6 +563,8 @@ public sealed class AutoTranslateDictionary
         _textToCodesIgnoreCase.Clear();
         _allEntries.Clear();
         _categories.Clear();
+        _itemLocations.Clear();
+        _iconCache.Clear();
         StandardCount = 0;
         ItemCount = 0;
         LoadedFf11Root = ff11Root;
@@ -360,10 +576,10 @@ public sealed class AutoTranslateDictionary
         string mainDat = Path.Combine(ff11Root, datSet.MainAutoTranslateDat);
         if (File.Exists(mainDat))
         {
-            string[] areas = ReadDMsgStrings(Path.Combine(ff11Root, datSet.AreaDMsgDat), sjis);         // @A
-            string[] jobs = ReadDMsgStrings(Path.Combine(ff11Root, datSet.JobDMsgDat), sjis);           // @J
-            string[] abilities = ReadDMsgStrings(Path.Combine(ff11Root, datSet.AbilityDMsgDat), sjis);  // @Y
-            string[] spells = ReadDMsgStrings(Path.Combine(ff11Root, datSet.SpellDMsgDat), sjis);       // @C
+            string[] areas = ReadDMsgStrings(Path.Combine(ff11Root, datSet.AreaDMsgDat), sjis);
+            string[] jobs = ReadDMsgStrings(Path.Combine(ff11Root, datSet.JobDMsgDat), sjis);
+            string[] abilities = ReadDMsgStrings(Path.Combine(ff11Root, datSet.AbilityDMsgDat), sjis);
+            string[] spells = ReadDMsgStrings(Path.Combine(ff11Root, datSet.SpellDMsgDat), sjis);
 
             var rawEntries = ParseAutoTranslateDat(mainDat, datSet.LangByte, sjis);
             foreach (var (code, rawText, reading, category) in rawEntries)
@@ -376,7 +592,7 @@ public sealed class AutoTranslateDictionary
             }
         }
 
-        // 2. アイテム名 (0x07) の読み込み
+        // 2. アイテム名 (0x07) の読み込み & アイコン位置のインデックス登録
         foreach (var (relPath, category) in datSet.ItemDats)
         {
             string fullPath = Path.Combine(ff11Root, relPath);
@@ -441,6 +657,9 @@ public sealed class AutoTranslateDictionary
 
             uint id = BinaryPrimitives.ReadUInt32LittleEndian(dec[..4]);
             if (id == 0 || id > 0xFFFF) continue;
+
+            ushort itemId = (ushort)id;
+            _itemLocations.TryAdd(itemId, (path, offset));
 
             int markerIdx = dec.IndexOf(StringHeaderMarker);
             if (markerIdx < 0) continue;
@@ -671,9 +890,6 @@ public sealed class AutoTranslateDictionary
         return buf;
     }
 
-    /// <summary>
-    /// 検索用の正規化（NFKCで全角英数・半角カナを統一 → 小文字化 → カタカナをひらがなへ変換）
-    /// </summary>
     public static string NormalizeForSearch(string? input)
     {
         if (string.IsNullOrWhiteSpace(input)) return string.Empty;
@@ -682,7 +898,6 @@ public sealed class AutoTranslateDictionary
         var sb = new StringBuilder(nfkc.Length);
         foreach (char c in nfkc)
         {
-            // カタカナ (ァ〜ヶ) をひらがな (ぁ〜ゖ) に揃える
             if (c >= '\u30A1' && c <= '\u30F6')
             {
                 sb.Append((char)(c - 0x60));

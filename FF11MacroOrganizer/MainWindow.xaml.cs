@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         public required Button BtnRenameChar { get; init; }
         public required Button BtnRenameBook { get; init; }
         public required Button BtnClear { get; init; }
+        public required Button BtnEquip { get; init; }
         public bool IsUpdating { get; set; }
 
         public CharacterMacroStore? CurrentCharacter { get; set; }
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
         public MacroPage? GetCurrentPage() => CurrentCharacter?.GetPage(CurrentBook, CurrentPageNumber);
     }
 
+    private EquipmentViewerWindow? _equipViewerWindow;
     private sealed record SlotDragPayload(int PaneIndex, MacroPage Page, int SlotIndex);
 
     private sealed class DragAdorner : Adorner
@@ -80,7 +82,7 @@ public partial class MainWindow : Window
     }
 
     private readonly MacroRepository _repo = new();
-    private readonly CharacterNameStore _charNameStore = new();
+    private readonly AppSettingsStore _settings = new();
     private readonly UndoManager _undoManager = new();
     private readonly PaneState[] _panes = new PaneState[2];
     private readonly DispatcherTimer _polTimer = new();
@@ -94,9 +96,6 @@ public partial class MainWindow : Window
     private bool _isPolRunning;
     private bool _isSinglePane;
     private double _twoPaneWindowWidth = 1320;
-    private static readonly string LastFolderSettingPath = Path.Combine(AppContext.BaseDirectory, "last_folder.txt");
-    private static readonly string PaneModeSettingPath = Path.Combine(AppContext.BaseDirectory, "pane_mode.txt");
-    private static readonly string LanguageSettingPath = Path.Combine(AppContext.BaseDirectory, "language.txt");
 
     // 配色定義
     private static readonly SolidColorBrush BrushEmptyBg = new(Color.FromRgb(249, 250, 251));
@@ -121,8 +120,9 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
-        // XAML バインディング初回評価の前に初期言語を確定させる
-        Loc.Instance.SetLanguage(Loc.ResolveInitialLanguage(LoadSavedLanguage()));
+        // XAML バインディング初回評価の前に設定読み込み＆初期言語を確定させる
+        _settings.Load();
+        Loc.Instance.SetLanguage(Loc.ResolveInitialLanguage(_settings.Language));
 
         InitializeComponent();
 
@@ -130,14 +130,14 @@ public partial class MainWindow : Window
         RootGrid.DragOver += RootGrid_DragOver;
 
         _panes[0] = InitializePane(
-            0, CmbLeftChar, CmbLeftBook, CmbLeftPage, TxtLeftDirty, GridLeftSlots,
-            LeftPreviewBorder, TxtLeftPreviewHeader, TxtLeftLineNumbers, TxtLeftPreviewBody,
-            BtnEditLeftSlot, BtnRenameLeftChar, BtnRenameLeftBook, BtnClearLeft);
+                    0, CmbLeftChar, CmbLeftBook, CmbLeftPage, TxtLeftDirty, GridLeftSlots,
+                    LeftPreviewBorder, TxtLeftPreviewHeader, TxtLeftLineNumbers, TxtLeftPreviewBody,
+                    BtnEditLeftSlot, BtnRenameLeftChar, BtnRenameLeftBook, BtnClearLeft, BtnEquipLeft);
 
         _panes[1] = InitializePane(
             1, CmbRightChar, CmbRightBook, CmbRightPage, TxtRightDirty, GridRightSlots,
             RightPreviewBorder, TxtRightPreviewHeader, TxtRightLineNumbers, TxtRightPreviewBody,
-            BtnEditRightSlot, BtnRenameRightChar, BtnRenameRightBook, BtnClearRight);
+            BtnEditRightSlot, BtnRenameRightChar, BtnRenameRightBook, BtnClearRight, BtnEquipRight);
 
         // 両ペインの生成が完了してからページの初期選択を行う
         foreach (var pane in _panes)
@@ -152,7 +152,7 @@ public partial class MainWindow : Window
         _polTimer.Start();
         UpdatePolStatus();
         MacroBinaryCodec.Dictionary.TryLoadFromHintPath(null, GetActiveDictionaryLanguage());
-        ApplyPaneMode(LoadPaneMode(), isStartup: true);
+        ApplyPaneMode(_settings.IsSinglePane, isStartup: true);
         RefreshPanePreview(0);
         RefreshPanePreview(1);
         Loaded += MainWindow_Loaded;
@@ -172,7 +172,8 @@ public partial class MainWindow : Window
         Button btnEditSlot,
         Button btnRenameChar,
         Button btnRenameBook,
-        Button btnClear)
+        Button btnClear,
+        Button btnEquip)
     {
         var borders = new Border[MacroBinaryCodec.SlotsPerPage];
         var keyTexts = new TextBlock[MacroBinaryCodec.SlotsPerPage];
@@ -272,6 +273,7 @@ public partial class MainWindow : Window
             BtnRenameChar = btnRenameChar,
             BtnRenameBook = btnRenameBook,
             BtnClear = btnClear,
+            BtnEquip = btnEquip,
         };
     }
 
@@ -324,7 +326,7 @@ public partial class MainWindow : Window
     {
         string nextLang = Loc.Instance.IsJapanese ? "en" : "ja";
         Loc.Instance.SetLanguage(nextLang);
-        SaveLanguage(nextLang);
+        _settings.SetLanguage(nextLang);
 
         var dictLang = GetActiveDictionaryLanguage();
         if (!string.IsNullOrEmpty(MacroBinaryCodec.Dictionary.LoadedFf11Root))
@@ -340,43 +342,19 @@ public partial class MainWindow : Window
         UpdatePolStatus();
         RefreshAllUi();
 
+        _equipViewerWindow?.RefreshLanguage();
+
         string dictNote = MacroBinaryCodec.Dictionary.Count > 0
             ? Loc.Instance.Format("StatusDictLoaded", MacroBinaryCodec.Dictionary.Count)
             : "";
         TxtStatusMessage.Text = Loc.Instance.Format("StatusLanguageChanged", Loc.Instance["LangName"], dictNote);
     }
 
-    private static string? LoadSavedLanguage()
-    {
-        try
-        {
-            if (!File.Exists(LanguageSettingPath)) return null;
-            string code = File.ReadAllText(LanguageSettingPath).Trim();
-            return string.IsNullOrEmpty(code) ? null : code;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static void SaveLanguage(string code)
-    {
-        try
-        {
-            File.WriteAllText(LanguageSettingPath, code);
-        }
-        catch
-        {
-            // 設定ファイルの保存失敗は無視して動作を継続
-        }
-    }
-
     // ---------- フォルダ読み込み ----------
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        string? initialDir = LoadLastFolderPath();
+        string? initialDir = _settings.LastFolder;
 
         if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
         {
@@ -426,7 +404,7 @@ public partial class MainWindow : Window
         try
         {
             _repo.LoadFolder(folderPath);
-            _charNameStore.ApplyTo(_repo.Characters);
+            _settings.ApplyCharacterNames(_repo.Characters);
             MacroBinaryCodec.Dictionary.TryLoadFromHintPath(folderPath, GetActiveDictionaryLanguage());
             _undoManager.Clear();
             _panes[0].SelectedSlotIndex = null;
@@ -449,8 +427,14 @@ public partial class MainWindow : Window
             BindCharactersToPane(_panes[0], 0);
             BindCharactersToPane(_panes[1], _repo.Characters.Count > 1 ? 1 : 0);
 
+            if (_equipViewerWindow != null && _equipViewerWindow.IsLoaded)
+            {
+                _equipViewerWindow.Close();
+                _equipViewerWindow = null;
+            }
+
             RefreshAllUi();
-            SaveLastFolderPath(folderPath);
+            _settings.SetLastFolder(folderPath);
 
             string dictNote = MacroBinaryCodec.Dictionary.Count > 0
                 ? Loc.Instance.Format("StatusDictLoaded", MacroBinaryCodec.Dictionary.Count)
@@ -471,32 +455,6 @@ public partial class MainWindow : Window
             {
                 TxtStatusMessage.Text = Loc.Instance.Format("StatusAutoLoadSkipped", ex.Message);
             }
-        }
-    }
-
-    private static string? LoadLastFolderPath()
-    {
-        try
-        {
-            if (!File.Exists(LastFolderSettingPath)) return null;
-            string path = File.ReadAllText(LastFolderSettingPath).Trim();
-            return string.IsNullOrEmpty(path) ? null : path;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static void SaveLastFolderPath(string folderPath)
-    {
-        try
-        {
-            File.WriteAllText(LastFolderSettingPath, folderPath);
-        }
-        catch
-        {
-            // 設定ファイルの保存失敗は無視して動作を継続
         }
     }
 
@@ -588,14 +546,14 @@ public partial class MainWindow : Window
     {
         if (_isSinglePane) return;
         ApplyPaneMode(singlePane: true, isStartup: false);
-        SavePaneMode(true);
+        _settings.SetPaneMode(true);
     }
 
     private void RbDualPane_Click(object sender, RoutedEventArgs e)
     {
         if (!_isSinglePane) return;
         ApplyPaneMode(singlePane: false, isStartup: false);
-        SavePaneMode(false);
+        _settings.SetPaneMode(false);
     }
 
     private void UpdateLeftPaneTitle()
@@ -657,31 +615,6 @@ public partial class MainWindow : Window
         if (!isStartup)
         {
             RefreshAllUi();
-        }
-    }
-
-    private static bool LoadPaneMode()
-    {
-        try
-        {
-            if (!File.Exists(PaneModeSettingPath)) return false;
-            return string.Equals(File.ReadAllText(PaneModeSettingPath).Trim(), "single", StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static void SavePaneMode(bool isSinglePane)
-    {
-        try
-        {
-            File.WriteAllText(PaneModeSettingPath, isSinglePane ? "single" : "dual");
-        }
-        catch
-        {
-            // 設定ファイルの保存失敗は無視して動作を継続
         }
     }
 
@@ -793,7 +726,7 @@ public partial class MainWindow : Window
 
         try
         {
-            _charNameStore.SetName(ch.CharacterId, newCustomName);
+            _settings.SetCharacterName(ch.CharacterId, newCustomName);
             ch.SetCustomCharacterName(newCustomName);
 
             RefreshCharComboBox(_panes[0]);
@@ -1507,6 +1440,7 @@ public partial class MainWindow : Window
         pane.BtnRenameChar.IsEnabled = hasChar;
         pane.BtnRenameBook.IsEnabled = hasChar;
         pane.BtnClear.IsEnabled = hasChar;
+        pane.BtnEquip.IsEnabled = hasChar;
 
         if (page == null)
         {
@@ -1750,6 +1684,38 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BtnEquipLeft_Click(object sender, RoutedEventArgs e) => OpenEquipmentViewer(_panes[0]);
+    private void BtnEquipRight_Click(object sender, RoutedEventArgs e) => OpenEquipmentViewer(_panes[1]);
+
+    private void OpenEquipmentViewer(PaneState pane)
+    {
+        if (_repo.Characters.Count == 0) return;
+
+        var targetChar = pane.CurrentCharacter ?? _repo.Characters[0];
+
+        if (_equipViewerWindow == null || !_equipViewerWindow.IsLoaded)
+        {
+            _equipViewerWindow = new EquipmentViewerWindow(
+                _repo.Characters,
+                targetChar,
+                ch => Path.Combine(_repo.RootPath ?? "", ch.CharacterId))
+            {
+                Owner = this,
+                Icon = Icon
+            };
+            _equipViewerWindow.Show();
+        }
+        else
+        {
+            _equipViewerWindow.SelectCharacter(targetChar);
+            if (_equipViewerWindow.WindowState == WindowState.Minimized)
+            {
+                _equipViewerWindow.WindowState = WindowState.Normal;
+            }
+            _equipViewerWindow.Activate();
+        }
+    }
+
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (ActualHeight <= 0 || TxtLeftPreviewBody == null || TxtRightPreviewBody == null ||
@@ -1788,7 +1754,7 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        SavePaneMode(_isSinglePane);
+        _settings.SetPaneMode(_isSinglePane);
         _polTimer.Stop();
     }
 }

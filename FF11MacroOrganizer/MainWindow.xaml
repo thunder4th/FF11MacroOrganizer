@@ -131,7 +131,20 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top">
                         <DockPanel Margin="0,0,0,8">
-                            <Button x:Name="BtnClearLeft"
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnEquipLeft"
+                                        Content="{Binding Source={x:Static core:Loc.Instance}, Path=[BtnEquipViewer]}"
+                                        Height="24" Padding="8,0"
+                                        Margin="0,0,6,0"
+                                        FontSize="11.5"
+                                        Background="#EEF2FF"
+                                        Foreground="#1D4ED8"
+                                        BorderBrush="#C7D2FE"
+                                        BorderThickness="1"
+                                        Cursor="Hand"
+                                        Click="BtnEquipLeft_Click"/>
+                                <!-- 既存の BtnClearLeft をそのままここに配置 -->
+                                <Button x:Name="BtnClearLeft"
                                     DockPanel.Dock="Right"
                                     Content="{Binding [BtnClear], Source={x:Static core:Loc.Instance}}"
                                     FontSize="11"
@@ -143,6 +156,7 @@
                                     ToolTip="{Binding [BtnClearTooltip], Source={x:Static core:Loc.Instance}}"
                                     Click="BtnClearLeft_Click"
                                     IsEnabled="False"/>
+                            </StackPanel>
                             <TextBlock x:Name="TxtLeftPaneTitle"
                                        Text="{Binding [PaneTitleLeft], Source={x:Static core:Loc.Instance}}"
                                        FontWeight="Bold" Foreground="#1F2937" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -281,7 +295,20 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top">
                         <DockPanel Margin="0,0,0,8">
-                            <Button x:Name="BtnClearRight"
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnEquipRight"
+                                        Content="{Binding Source={x:Static core:Loc.Instance}, Path=[BtnEquipViewer]}"
+                                        Height="24" Padding="8,0"
+                                        Margin="0,0,6,0"
+                                        FontSize="11.5"
+                                        Background="#EEF2FF"
+                                        Foreground="#1D4ED8"
+                                        BorderBrush="#C7D2FE"
+                                        BorderThickness="1"
+                                        Cursor="Hand"
+                                        Click="BtnEquipRight_Click"/>
+                                <!-- 既存の BtnClearRight をそのままここに配置 -->
+                                <Button x:Name="BtnClearRight"
                                     DockPanel.Dock="Right"
                                     Content="{Binding [BtnClear], Source={x:Static core:Loc.Instance}}"
                                     FontSize="11"
@@ -293,6 +320,7 @@
                                     ToolTip="{Binding [BtnClearTooltip], Source={x:Static core:Loc.Instance}}"
                                     Click="BtnClearRight_Click"
                                     IsEnabled="False"/>
+                            </StackPanel>
                             <TextBlock Text="{Binding [PaneTitleRight], Source={x:Static core:Loc.Instance}}"
                                        FontWeight="Bold" Foreground="#1F2937" VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <TextBlock x:Name="TxtRightDirty" Text="" Foreground="#DC2626" FontWeight="Bold" VerticalAlignment="Center"/>
