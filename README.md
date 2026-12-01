@@ -17,6 +17,11 @@ FINAL FANTASY XI（FF11）のローカルマクロファイル（`mcr*.dat` / `m
 #### 1. 1ペイン / 2ペイン切り替えによるマクロ整理
 - **表示モード切り替え**：ツールバー右上の `[1ペイン | 2ペイン]` から、用途に合わせて画面構成をワンクリックで切り替えられます（終了時のモードを記憶し、次回起動時に自動復元します）。
 - **左右独立プレビュー**：2ペイン時は左右それぞれの選択スロットを同時に並べて中身を比較できます。操作対象（アクティブ側）は青、非アクティブ側はグレーで区別されます。
+- **装備セット参照ウィンドウ（読み取り専用）**
+  - 各パレット右上の「装備セット」ボタンから、マクロ編集と並行して操作できるモードレスウィンドウで `es0.dat`〜`es9.dat`（全 200 セット / 20 セット × 10 ページ）を閲覧できます。
+  - FF11 ゲーム内準拠の 4×4 グリッドで 16 部位の装備名・格納先バッグ・スロット番号・`（装備をはずす）` を表示します。
+  - ローカル環境の FF11 クライアント DAT から 32×32 アイテムアイコンをオンデマンドで読み込みます（画像データはアプリに同梱せず、DAT が見つからない環境ではテキスト表示へフォールバックします）。
+  - キャラクター切替・ページ切替（`◀` / `▶`・ドロップダウン）に対応し、メイン画面の言語切替（日本語 / 英語）にもリアルタイムで連動します。
 - **ドラッグ＆ドロップ整理**：同じパレット内はもちろん、別ページ・別ブック・別キャラクター間でもスロットを直感的に移動できます（ドラッグ中は半透明プレビューがカーソルに追従します）。
   - **ドラッグ**：スロットの入れ替え（Swap）
   - **`Ctrl` + ドラッグ**：上書きコピー
@@ -135,6 +140,9 @@ FINAL FANTASY XI（FF11）のローカルマクロファイル（`mcr*.dat` / `m
 
 ### 更新履歴
 
+- **v2.3.0**
+  - 装備セット参照ウィンドウ（読み取り専用）を追加: 各パレットからモードレス起動し、4×4 グリッドとオンデマンド読み込みのアイテムアイコン付きで全 200 セットを確認可能に。日英言語切替にもリアルタイム連動。
+  - 設定ファイルを `settings.json` へ統合: 従来の 4 つの設定ファイルを 1 ファイルに集約し、初回起動時の自動移行・旧ファイル整理に対応。
 - **v2.2.0**
   - UI の多言語化（日本語 / English）に対応し、ツールバーの `EN` / `日本語` ボタンから UI と定型文・アイテム辞書を再起動なしで即時切り替え可能に（選択言語を `language.txt` に保存）
   - 英語版の定型文・アイテム DAT 読み込みおよび JP / US / EU リージョンの FF11 インストールフォルダ自動検出に対応
@@ -219,6 +227,11 @@ Switch effortlessly between **Single Pane mode** for focused editing and **Dual 
 #### 1. Macro Organization (Single Pane / Dual Pane)
 - **Pane Mode Switch**: Toggle between `[1 Pane | 2 Panes]` in the top-right toolbar (your last mode is remembered and restored on startup).
 - **Independent Side-by-Side Previews**: In Dual Pane mode, inspect selected slots from both panes simultaneously. The active pane is highlighted in blue and the inactive pane in gray.
+- **Equipment Set Viewer (Read-Only)**
+  - Open a modeless viewer from the **Equip Sets** button on each pane header to browse `es0.dat`–`es9.dat` (200 sets across 10 pages, 20 sets per page) alongside macro editing.
+  - Displays all 16 slots in the in-game 4×4 grid layout with item names, storage container and slot index, and `(Remove Equipment)` entries.
+  - Loads 32×32 item icons on demand directly from local FFXI client DAT files (no game assets are bundled; gracefully falls back to text-only display if DAT files are unavailable).
+  - Supports character switching, page navigation (`◀` / `▶` and dropdown), and live updates when switching UI language (Japanese / English).
 - **Drag & Drop**: Move or copy slots seamlessly within a palette or across pages, books, and characters with a translucent slot preview following the cursor.
   - **Drag**: Swap slots
   - **`Ctrl` + Drag**: Overwrite copy
@@ -336,6 +349,9 @@ To easily distinguish multiple characters/accounts, display names are resolved i
 
 ### Changelog
 
+- **v2.3.0**
+  - Added Equipment Set Viewer (Read-Only): Modeless window launched from each pane header showing all 200 sets in a 4×4 grid with on-demand item icons from local DAT files and live bilingual switching.
+  - Consolidated settings into `settings.json`: Merged the four legacy setting files into a single JSON file with automatic migration and cleanup on first launch.
 - **v2.2.0**
   - Added full English / Japanese UI localization with instant switching via the `EN` / `日本語` toolbar button (persisted in `language.txt`)
   - Added English Auto-Translate & Item DAT parsing and automatic installation path detection for JP / US / EU FFXI clients
